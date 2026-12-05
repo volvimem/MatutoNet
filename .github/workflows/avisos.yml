@@ -2,7 +2,6 @@ name: Avisos de mensalidades vencidas
 on:
   schedule:
     - cron: '15 11 * * *'
-    - cron: '*/5 * * * *' # verificação temporária sem entrega
   workflow_dispatch:
     inputs:
       enviar:
