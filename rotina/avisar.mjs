@@ -7,7 +7,20 @@ async function consultar(caminho) {
     return await resposta.json() || {};
 }
 
+function solicitarMensagem(message, validateOnly = false) {
+    return fetch('https://fcm.googleapis.com/v1/projects/matutonett/messages:send', {
+        method: 'POST',
+        headers: {...headers, 'Content-Type': 'application/json'},
+        body: JSON.stringify({message, validateOnly})
+    });
+}
+
 const inscricoes = await consultar('alertasAparelhos');
+if (process.env.ENVIAR !== 'true') {
+    const teste = await solicitarMensagem({topic: 'matutonet-validacao', data: {modo: 'teste'}}, true);
+    if (!teste.ok) throw Error('Falha ao validar a permissão de envio (' + teste.status + ').');
+    console.log('Acesso ao banco e permissão de envio confirmados sem entrega de mensagens.');
+}
 const dia = dataHoje();
 let enviados = 0, invalidos = 0, falhas = 0;
 for (const [uid, aparelhos] of Object.entries(inscricoes)) {
@@ -18,9 +31,7 @@ for (const [uid, aparelhos] of Object.entries(inscricoes)) {
     for (const [marca, aparelho] of Object.entries(aparelhos || {})) {
         if (!aparelho?.token) continue;
         const mensagem = {token: aparelho.token, data: {marca, dia:String(dia)}, webpush: {headers:{TTL:'14400'}}};
-        const resposta = await fetch('https://fcm.googleapis.com/v1/projects/matutonett/messages:send', {
-            method:'POST', headers:{...headers,'Content-Type':'application/json'}, body:JSON.stringify({message:mensagem})
-        });
+        const resposta = await solicitarMensagem(mensagem);
         if (resposta.ok) enviados++;
         else {
             const detalhe = await resposta.json().catch(() => ({}));
