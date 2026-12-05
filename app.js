@@ -1,4 +1,4 @@
-import { contrato, dataHoje, diaDoMes, exibirData, vencida } from './functions/cobrancas.mjs';
+import { contrato, dataHoje, diaDoMes, exibirData, vencida } from './functions/cobrancas.js';
 import { prepararAlertas } from './alertas.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
 import { getDatabase, ref, push, onValue, off, remove, update, set } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
@@ -314,8 +314,6 @@ window.renderizarClientes = function() {
         if(!lista) return;
         lista.innerHTML = ""; 
         const tBusca = (document.getElementById('buscaCliente')?.value || "").toLowerCase().trim(); 
-        const hoje = new Date(); 
-        hoje.setHours(0,0,0,0); 
         
         const btnFiltro = document.getElementById('btnFiltroAtrasados'); 
         if(btnFiltro) { 
@@ -349,8 +347,7 @@ window.renderizarClientes = function() {
             let emPausa = false;
             let dataPausaFormatada = "";
             if (d.pausaCobranca) {
-                const dp = new Date(d.pausaCobranca + "T23:59:59");
-                if (dp >= hoje) {
+                if (Number(String(d.pausaCobranca).replaceAll('-', '')) >= data) {
                     emPausa = true;
                     dataPausaFormatada = d.pausaCobranca.split('-').reverse().join('/');
                 }
@@ -601,18 +598,16 @@ window.carregarMesesHistorico = function() {
     const mesCad = dataPrimeiroVenc.getMonth() + 1; 
     const anoCad = dataPrimeiroVenc.getFullYear(); 
     const vDia = contrato(cliente, dataHoje())?.dia; 
-    const hoje = new Date(); 
-    hoje.setHours(0, 0, 0, 0);
+    const hoje = dataHoje();
     
     mesesNomes.forEach((nM, i) => { 
         const n = i + 1; 
         if (anoFiltro < anoCad || (anoFiltro === anoCad && n < mesCad)) { g.innerHTML += `<div style="visibility: hidden;"></div>`; return; } 
         let st = ['pago', 'atrasado'].includes(dH[n]) ? dH[n] : 'pendente'; 
         
-        let dataVencMesHistorico = new Date(anoFiltro, n - 1, diaDoMes(anoFiltro, n, vDia));
-        dataVencMesHistorico.setHours(0, 0, 0, 0);
+        const dataVencMesHistorico = anoFiltro * 10000 + n * 100 + diaDoMes(anoFiltro, n, vDia);
 
-        if (st !== 'pago' && hoje > dataVencMesHistorico && hoje >= dataPrimeiroVenc) { 
+        if (st !== 'pago' && hoje > dataVencMesHistorico) { 
             st = 'atrasado'; 
         } 
         

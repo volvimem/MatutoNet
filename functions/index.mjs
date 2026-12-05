@@ -5,7 +5,7 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineString } from 'firebase-functions/params';
-import { dataHoje, vencida } from './cobrancas.mjs';
+import { dataHoje, vencida } from './cobrancas.js';
 
 initializeApp({ databaseURL: 'https://matutonett-default-rtdb.firebaseio.com' });
 const chave = defineString('MATUTONET_VAPID_PUBLICA');
