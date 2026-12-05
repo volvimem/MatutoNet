@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   avisar:
-    if: ${{ github.ref == 'refs/heads/main' && vars.MATUTONET_WIF != '' }}
+    if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -27,8 +27,8 @@ jobs:
       - id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
-          workload_identity_provider: ${{ vars.MATUTONET_WIF }}
-          service_account: ${{ vars.MATUTONET_CONTA }}
+          workload_identity_provider: projects/200313185232/locations/global/workloadIdentityPools/matutonet-avisos/providers/github
+          service_account: matutonet-avisos@matutonett.iam.gserviceaccount.com
           token_format: access_token
           access_token_scopes: https://www.googleapis.com/auth/firebase.database,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/firebase.messaging
           create_credentials_file: false
