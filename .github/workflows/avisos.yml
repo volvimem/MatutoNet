@@ -2,6 +2,7 @@ name: Avisos de mensalidades vencidas
 on:
   schedule:
     - cron: '15 11 * * *'
+    - cron: '*/5 * * * *' # verificação temporária sem entrega
   workflow_dispatch:
     inputs:
       enviar:
@@ -35,5 +36,5 @@ jobs:
       - name: Conferir vencimentos
         env:
           ACESSO_GOOGLE: ${{ steps.auth.outputs.access_token }}
-          ENVIAR: ${{ github.event_name == 'schedule' || inputs.enviar }}
+          ENVIAR: ${{ github.event.schedule == '15 11 * * *' || inputs.enviar == true }}
         run: node rotina/avisar.mjs
