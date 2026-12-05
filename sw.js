@@ -7,10 +7,15 @@ self.addEventListener('push', event => {
         const cache = await caches.open('matutonet-push-v1');
         const ativa = await cache.match(new URL('push-ativo', self.registration.scope));
         if (!ativa || await ativa.text() !== dados?.marca) return;
+        const ultimo = new URL('push-ultimo-dia', self.registration.scope);
+        const chave = dados.marca + '/' + dados.dia;
+        const anterior = await cache.match(ultimo);
+        if (anterior && await anterior.text() === chave) return;
         await self.registration.showNotification('MatutoNet • Cobranças', {
             body: 'Há mensalidades vencidas. Abra o aplicativo para conferir.',
             tag: 'matutonet-vencidos-' + dados.dia
         });
+        await cache.put(ultimo, new Response(chave));
     })());
 });
 self.addEventListener('notificationclick', event => {

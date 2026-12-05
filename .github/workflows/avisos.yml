@@ -1,0 +1,39 @@
+name: Avisos de mensalidades vencidas
+on:
+  schedule:
+    - cron: '15 11 * * *'
+  workflow_dispatch:
+    inputs:
+      enviar:
+        description: 'Enviar notificações aos aparelhos inscritos'
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: matutonet-alertas
+  cancel-in-progress: false
+jobs:
+  avisar:
+    if: ${{ github.ref == 'refs/heads/main' && vars.MATUTONET_WIF != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ vars.MATUTONET_WIF }}
+          service_account: ${{ vars.MATUTONET_CONTA }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/firebase.database,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/firebase.messaging
+          create_credentials_file: false
+      - name: Conferir vencimentos
+        env:
+          ACESSO_GOOGLE: ${{ steps.auth.outputs.access_token }}
+          ENVIAR: ${{ github.event_name == 'schedule' || inputs.enviar }}
+        run: node rotina/avisar.mjs
