@@ -1,7 +1,7 @@
 import { contrato, dataHoje, diaDoMes, exibirData, vencida } from './functions/cobrancas.js';
 import { prepararAlertas } from './alertas.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { getDatabase, ref, push, onValue, off, remove, update, set } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
+import { getDatabase, ref, push, onValue, off, update, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
 
 const firebaseConfig = {
@@ -20,6 +20,9 @@ const auth = getAuth(app);
 
 window.clienteIdEditando = null;
 let clienteAtualHistorico = null;
+let edicaoMensalidade = null;
+let conectado = false;
+onValue(ref(db, '.info/connected'), snap => { conectado = snap.val() === true; });
 let clienteParaImprimir = null;
 let dadosClientes = {};
 let dadosHistorico = {};
@@ -68,24 +71,25 @@ if(campoCpf) {
 }
 
 const camposTexto = ['buscaCliente', 'nomeCliente', 'cpfCliente', 'telCliente', 'bairroCliente', 'cidadeCliente', 'refCliente', 'locCliente', 'vencimentoCliente', 'planoCliente', 'pausaCliente'];
-camposTexto.forEach(id => { 
-    const campo = document.getElementById(id); 
-    if (campo) { 
-        const salvo = localStorage.getItem('rascunho_' + id); 
-        if (salvo !== null) campo.value = salvo; 
-        campo.addEventListener('input', () => { localStorage.setItem('rascunho_' + id, campo.value); }); 
-    } 
+function chaveRascunho(uid, id) { return 'MatutoNet.rascunho.' + uid + '.' + id; }
+camposTexto.forEach(id => {
+    const campo = document.getElementById(id);
+    campo?.addEventListener('input', () => {
+        if (auth.currentUser && !window.clienteIdEditando) localStorage.setItem(chaveRascunho(auth.currentUser.uid,id), campo.value);
+    });
 });
-
-window.limparRascunhoFormulario = function() { 
-    camposTexto.forEach(id => { 
-        if (id !== 'buscaCliente') { 
-            localStorage.removeItem('rascunho_' + id); 
-            const c = document.getElementById(id); 
-            if (c) c.value = ''; 
-        } 
-    }); 
-    localStorage.removeItem('modalAberto_MatutoNet'); 
+window.limparRascunhoFormulario = function() {
+    camposTexto.filter(id => id !== 'buscaCliente').forEach(id => {
+        if (auth.currentUser) localStorage.removeItem(chaveRascunho(auth.currentUser.uid,id));
+        document.getElementById(id).value = '';
+    });
+    localStorage.removeItem('modalAberto_MatutoNet');
+};
+window.restaurarNovoCadastro = function() {
+    const uid = auth.currentUser?.uid;
+    camposTexto.filter(id => id !== 'buscaCliente').forEach(id => {
+        document.getElementById(id).value = uid ? localStorage.getItem(chaveRascunho(uid,id)) || '' : '';
+    });
 };
 
 onAuthStateChanged(auth, (user) => { 
@@ -94,6 +98,7 @@ onAuthStateChanged(auth, (user) => {
     if (user) { 
         document.getElementById('telaLogin').style.display = 'none'; 
         document.getElementById('sistemaApp').style.display = 'block'; 
+        document.getElementById('buscaCliente').value = localStorage.getItem(chaveRascunho(user.uid,'buscaCliente')) || '';
         iniciarBancoDeDados(user.uid); 
     } else { 
         document.getElementById('telaLogin').style.display = 'flex'; 
@@ -131,17 +136,27 @@ function iniciarBancoDeDados(uid) {
         refHistorico = ref(db, `historico/${uid}`); 
         refConfig = ref(db, `config/${uid}`);
         
-        onValue(refClientes, snap => { if (auth.currentUser?.uid !== uid) return; clientesProntos = true; dadosClientes = snap.val() || {}; window.renderizarClientes(); window.atualizarMiniDashboard(); });
+        const falhaLeitura = () => {
+            if (auth.currentUser?.uid !== uid) return;
+            clientesProntos = historicoPronto = false;
+            document.getElementById('resumoVencimentos').textContent = 'Não foi possível consultar os dados. Entre novamente e confira sua conexão.';
+            document.getElementById('listaClientes').replaceChildren();
+            document.getElementById('abrirVencidos').hidden = true;
+            document.getElementById('modalHistorico').style.display = 'none';
+            edicaoMensalidade = null;
+        };
+        onValue(refClientes, snap => { if (auth.currentUser?.uid !== uid) return; clientesProntos = true; dadosClientes = snap.val() || {}; window.renderizarClientes(); window.atualizarMiniDashboard(); }, falhaLeitura);
         onValue(refHistorico, snap => { 
             if (auth.currentUser?.uid !== uid) return;
             historicoPronto = true;
             dadosHistorico = snap.val() || {}; 
             window.renderizarClientes(); 
-            window.atualizarMiniDashboard(); 
- 
-        });
+            window.atualizarMiniDashboard();
+            if (clienteAtualHistorico && document.getElementById('modalHistorico').style.display === 'block') window.carregarMesesHistorico();
+        }, falhaLeitura);
         
-        onValue(refConfig, snap => { 
+        onValue(refConfig, snap => {
+            if (auth.currentUser?.uid !== uid) return;
             try {
                 const config = snap.val() || {}; 
                 chavePixGlobal = config.chavePix || ""; 
@@ -166,6 +181,12 @@ function iniciarBancoDeDados(uid) {
 }
 
 function trancarPortasDoBanco() { 
+    chavePixGlobal = whatsappDonoGlobal = '';
+    titularPixGlobal = 'MATUTONET';
+    clienteAtualHistorico = clienteParaImprimir = edicaoMensalidade = window.clienteIdEditando = null;
+    window.cobrancaLoteAtiva = false;
+    window.filaCobrancaLote = [];
+    document.querySelectorAll('.modal').forEach(modal => modal.style.display = 'none');
     clientesProntos = historicoPronto = false;
     document.getElementById('resumoVencimentos').textContent = 'Consultando vencimentos…';
     document.getElementById('abrirVencidos').hidden = true;
@@ -221,8 +242,9 @@ window.salvarConfiguracoes = function(e) {
 
 window.atualizarMiniDashboard = function() { 
     try {
-        const hj = new Date(); const m = hj.getMonth() + 1; const a = hj.getFullYear(); let prev = 0, rec = 0; 
+        const hoje = dataHoje(); const m = Math.floor(hoje / 100) % 100; const a = Math.floor(hoje / 10000); let prev = 0, rec = 0; 
         Object.keys(dadosClientes).forEach(id => { 
+            if (contrato(dadosClientes[id], hoje)?.inicio > a * 100 + m) return;
             const vPlano = parseFloat(dadosClientes[id].plano) || 0; prev += vPlano; 
             if (dadosHistorico[id]?.[a]?.[m] === 'pago') rec += vPlano; 
         }); 
@@ -249,8 +271,8 @@ if(formNovoCliente) {
                 vencimento: document.getElementById('vencimentoCliente').value, 
                 plano: parseFloat(document.getElementById('planoCliente').value) || 0, 
                 pausaCobranca: document.getElementById('pausaCliente').value || "", 
-                mesCadastro: hoje.getMonth() + 1, 
-                anoCadastro: hoje.getFullYear() 
+                mesCadastro: dadosClientes[window.clienteIdEditando]?.mesCadastro || hoje.getMonth() + 1, 
+                anoCadastro: dadosClientes[window.clienteIdEditando]?.anoCadastro || hoje.getFullYear() 
             }; 
             
             const acao = window.clienteIdEditando ? update(ref(db, `clientes/${auth.currentUser.uid}/${window.clienteIdEditando}`), cData) : push(refClientes, cData); 
@@ -291,12 +313,14 @@ window.editarCliente = id => {
     document.getElementById('modalCliente').style.display = 'block'; 
 };
 
-window.excluirRegistro = (id) => { 
-    Swal.fire({ title: 'Apagar?', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Sim' }).then(r => { 
-        if(r.isConfirmed) { 
-            remove(ref(db, `clientes/${auth.currentUser.uid}/${id}`)); 
-            remove(ref(db, `historico/${auth.currentUser.uid}/${id}`)); 
-            Swal.fire('Removido'); 
+window.excluirRegistro = (id) => {
+    const uid = auth.currentUser?.uid; 
+    Swal.fire({ title: 'Apagar?', icon: 'warning', showCancelButton: true, confirmButtonColor: '#ef4444', confirmButtonText: 'Sim' }).then(async r => { 
+        if(r.isConfirmed && uid && uid === auth.currentUser?.uid) {
+            try {
+                await update(ref(db), {[`clientes/${uid}/${id}`]: null, [`historico/${uid}/${id}`]: null});
+                Swal.fire('Removido');
+            } catch { Swal.fire('Exclusão não confirmada', 'Tente novamente após verificar sua conexão.', 'error'); } 
         } 
     }); 
 };
@@ -375,7 +399,7 @@ window.renderizarClientes = function() {
                             <h3 style="margin:0; font-size:16px; color:#1e3a8a;">${nExibicao}</h3>
                             <p style="margin: 5px 0 0 0; font-size: 13px; color: #6b7280; font-weight: 500;">📅 Vencimento: <strong style="color: #374151;">${atrasado ? exibirData(atrasado) : 'Dia ' + vDia}</strong></p>
                         </div>
-                        <div>${bdg}</div>
+                        <div>${bdg}${atrasado ? `<button type="button" onclick="window.abrirModalHistorico('${id}', true)" style="display:block;margin-top:8px">Registrar pagamento</button>` : ''}</div>
                     </div> 
                     <div style="display:flex; gap:10px; margin-top:15px;"> 
                         <a href="https://wa.me/55${w}" target="_blank" style="flex:1; background:#25D366; color:white; text-align:center; padding:10px; border-radius:6px; text-decoration:none; font-weight:bold; font-size:14px;"><i class="fab fa-whatsapp"></i> Zap</a> 
@@ -445,7 +469,7 @@ function gerarPayloadPix(chave, valor) {
 window.abrirModalImpressao = function(id) { 
     clienteParaImprimir = id; 
     document.getElementById('modalImprimir').style.display = 'block'; 
-    document.getElementById('printAno').value = new Date().getFullYear(); 
+    preencherAnos(document.getElementById('printAno'), id, Math.floor(dataHoje() / 10000)); 
 };
 
 function criarHTMLFatura(d, m, a) { 
@@ -556,17 +580,16 @@ window.compartilharFatura = function() {
                     Swal.fire({ 
                         title: 'Enviado!', 
                         html: `Agora copie o código abaixo para mandar solto no WhatsApp:<br><br>
-                        <textarea id="codigoPixUnico" style="width: 100%; height: 60px; padding: 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 11px; margin-bottom: 10px;" readonly>${payloadValido}</textarea>`, 
+                        <textarea id="codigoPixUnico" style="width: 100%; height: 60px; padding: 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 11px; margin-bottom: 10px;" readonly>${textoHtml(payloadValido)}</textarea>`, 
                         showConfirmButton: true, 
                         confirmButtonText: '<i class="fas fa-copy"></i> Copiar SÓ O PIX', 
                         confirmButtonColor: '#10b981' 
-                    }).then((res) => { 
+                    }).then(async (res) => { 
                         if(res.isConfirmed) { 
-                            document.getElementById("codigoPixUnico").select(); 
-                            document.execCommand("copy"); 
+                            await navigator.clipboard.writeText(payloadValido); 
                             Swal.fire({title: 'Copiado!', text: 'Vá lá no WhatsApp e cole no campo de mensagem!', icon: 'success', timer: 2500, showConfirmButton: false}); 
-                        } 
-                    });
+                        }
+                    }).catch(() => mostrarFallback(canvas.toDataURL('image/png'), textoMensagem, payloadValido));
                 } catch (err) { mostrarFallback(canvas.toDataURL('image/png'), textoMensagem, payloadValido); } 
             } else { mostrarFallback(canvas.toDataURL('image/png'), textoMensagem, payloadValido); } 
         }, 'image/png'); 
@@ -575,55 +598,106 @@ window.compartilharFatura = function() {
 
 function mostrarFallback(imgData, texto, pix) { 
     window.fecharModalImprimir(); 
-    Swal.fire({ title: 'Fatura Pronta!', html: `<p style="font-size: 13px; margin-bottom: 5px;">1️⃣ Segure a imagem para <b>Salvar</b> ou <b>Copiar</b>.</p><div style="max-height:200px; overflow-y:auto; border:1px solid #ccc; border-radius:8px; margin-bottom: 15px;"><img src="${imgData}" style="width: 100%;"></div><p style="font-size: 13px; text-align: left; margin-bottom: 5px;">2️⃣ <b>Mensagem ao cliente:</b></p><textarea id="textoMsg" style="width: 100%; height: 60px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 12px; margin-bottom: 5px;" readonly>${texto}</textarea><button onclick="window.copiarTextoZap('textoMsg')" style="background: #3b82f6; color: white; padding: 8px; border: none; border-radius: 6px; cursor: pointer; width: 100%; font-weight: bold; margin-bottom: 15px;">Copiar Mensagem</button><p style="font-size: 13px; text-align: left; margin-bottom: 5px;">3️⃣ <b>Código PIX (Para mandar sozinho):</b></p><textarea id="textoPix" style="width: 100%; height: 60px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 12px; margin-bottom: 5px;" readonly>${pix}</textarea><button onclick="window.copiarTextoZap('textoPix')" style="background: #10b981; color: white; padding: 8px; border: none; border-radius: 6px; cursor: pointer; width: 100%; font-weight: bold;">Copiar SÓ O PIX</button>`, showConfirmButton: true, confirmButtonText: 'Fechar e Voltar' }); 
+    Swal.fire({ title: 'Fatura Pronta!', html: `<p style="font-size: 13px; margin-bottom: 5px;">1️⃣ Segure a imagem para <b>Salvar</b> ou <b>Copiar</b>.</p><div style="max-height:200px; overflow-y:auto; border:1px solid #ccc; border-radius:8px; margin-bottom: 15px;"><img src="${imgData}" style="width: 100%;"></div><p style="font-size: 13px; text-align: left; margin-bottom: 5px;">2️⃣ <b>Mensagem ao cliente:</b></p><textarea id="textoMsg" style="width: 100%; height: 60px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 12px; margin-bottom: 5px;" readonly>${textoHtml(texto)}</textarea><button onclick="window.copiarTextoZap('textoMsg')" style="background: #3b82f6; color: white; padding: 8px; border: none; border-radius: 6px; cursor: pointer; width: 100%; font-weight: bold; margin-bottom: 15px;">Copiar Mensagem</button><p style="font-size: 13px; text-align: left; margin-bottom: 5px;">3️⃣ <b>Código PIX (Para mandar sozinho):</b></p><textarea id="textoPix" style="width: 100%; height: 60px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 12px; margin-bottom: 5px;" readonly>${textoHtml(pix)}</textarea><button onclick="window.copiarTextoZap('textoPix')" style="background: #10b981; color: white; padding: 8px; border: none; border-radius: 6px; cursor: pointer; width: 100%; font-weight: bold;">Copiar SÓ O PIX</button>`, showConfirmButton: true, confirmButtonText: 'Fechar e Voltar' }); 
 }
 
 window.copiarTextoZap = function(idCampo) { document.getElementById(idCampo).select(); document.execCommand("copy"); Swal.fire({ title: 'Copiado!', text: 'Vá no WhatsApp e cole na conversa.', icon: 'success', timer: 2000, showConfirmButton: false }); }
 
-window.abrirModalHistorico = function(id) { 
-    clienteAtualHistorico = id; 
-    document.getElementById('nomeClienteHistorico').innerText = dadosClientes[id].nome; 
-    document.getElementById('modalHistorico').style.display = 'block'; 
-    document.getElementById('filtroAno').value = new Date().getFullYear(); 
-    window.carregarMesesHistorico(); 
+function preencherAnos(elemento, id, selecionado) {
+    const anoHoje = Math.floor(dataHoje() / 10000);
+    const inicio = contrato(dadosClientes[id], dataHoje())?.inicio;
+    const registrados = Object.keys(dadosHistorico[id] || {}).map(Number).filter(a => Number.isInteger(a) && a >= 1900 && a <= 9999);
+    const primeiro = Math.min(anoHoje, inicio ? Math.floor(inicio / 100) : anoHoje, ...registrados);
+    const ultimo = Math.max(anoHoje + 3, selecionado, inicio ? Math.floor(inicio / 100) : anoHoje, ...registrados);
+    elemento.replaceChildren();
+    for (let a = primeiro; a <= ultimo; a++) elemento.add(new Option(String(a), String(a)));
+    elemento.value = String(selecionado);
+}
+
+window.abrirModalHistorico = function(id, receber = false) {
+    const cliente = dadosClientes[id];
+    if (!cliente || !historicoPronto) return;
+    const divida = vencida(cliente, dadosHistorico[id]);
+    const ano = Math.floor((divida || dataHoje()) / 10000);
+    clienteAtualHistorico = id;
+    edicaoMensalidade = null;
+    document.getElementById('nomeClienteHistorico').innerText = cliente.nome;
+    document.getElementById('modalHistorico').style.display = 'block';
+    document.getElementById('editarMensalidade').hidden = true;
+    document.getElementById('avisoPagamento').textContent = '';
+    preencherAnos(document.getElementById('filtroAno'), id, ano);
+    window.carregarMesesHistorico();
+    if (receber && divida) selecionarMes(Math.floor(divida / 100) % 100, 'pago');
 };
 
-window.carregarMesesHistorico = function() { 
-    const anoFiltro = parseInt(document.getElementById('filtroAno').value); 
-    const g = document.getElementById('gridMeses'); g.innerHTML = ''; 
-    const cliente = dadosClientes[clienteAtualHistorico]; 
-    const dH = dadosHistorico[clienteAtualHistorico]?.[anoFiltro] || {}; 
-    const dataPrimeiroVenc = extrairDataVencimento(cliente);
-    dataPrimeiroVenc.setHours(0, 0, 0, 0);
-    const mesCad = dataPrimeiroVenc.getMonth() + 1; 
-    const anoCad = dataPrimeiroVenc.getFullYear(); 
-    const vDia = contrato(cliente, dataHoje())?.dia; 
+function selecionarMes(mes, escolha) {
+    const ano = Number(document.getElementById('filtroAno').value);
+    const id = clienteAtualHistorico;
+    edicaoMensalidade = {uid: auth.currentUser.uid, id, ano, mes, anterior: dadosHistorico[id]?.[ano]?.[mes] ?? null};
+    document.getElementById('competenciaPagamento').textContent = mesesNomes[mes - 1] + '/' + ano;
+    document.getElementById('novoStatusMes').value = escolha;
+    document.getElementById('editarMensalidade').hidden = false;
+    document.getElementById('confirmarStatus').disabled = false;
+    document.getElementById('avisoPagamento').textContent = '';
+    document.getElementById('confirmarStatus').focus();
+}
+
+window.carregarMesesHistorico = function() {
+    const ano = Number(document.getElementById('filtroAno').value);
+    const g = document.getElementById('gridMeses');
+    g.replaceChildren();
     const hoje = dataHoje();
-    
-    mesesNomes.forEach((nM, i) => { 
-        const n = i + 1; 
-        if (anoFiltro < anoCad || (anoFiltro === anoCad && n < mesCad)) { g.innerHTML += `<div style="visibility: hidden;"></div>`; return; } 
-        let st = ['pago', 'atrasado'].includes(dH[n]) ? dH[n] : 'pendente'; 
-        
-        const dataVencMesHistorico = anoFiltro * 10000 + n * 100 + diaDoMes(anoFiltro, n, vDia);
-
-        if (st !== 'pago' && hoje > dataVencMesHistorico) { 
-            st = 'atrasado'; 
-        } 
-        
-        let cor = st === 'pago' ? 'status-pago' : st === 'atrasado' ? 'status-atrasado' : 'status-pendente'; 
-        let ico = st === 'pago' ? '✅' : st === 'atrasado' ? '❌' : '⏳'; 
-        g.innerHTML += `<button class="btn-mes ${cor}" onclick="window.abrirPainelStatus(${n}, '${st}', '${nM}')" style="padding: 15px 5px; border: none; border-radius: 6px; color: white; cursor: pointer; font-weight: bold; width: 100%; box-shadow: 0 2px 4px rgba(0,0,0,0.1); font-size: 14px;">${nM}<br><span style="font-size: 11px; display: block; margin-top: 5px;">${ico} ${st.toUpperCase()}</span></button>`; 
-    }); 
+    const c = contrato(dadosClientes[clienteAtualHistorico], hoje);
+    const anoHistorico = dadosHistorico[clienteAtualHistorico]?.[ano] || {};
+    mesesNomes.forEach((nome, i) => {
+        const mes = i + 1, periodo = ano * 100 + mes;
+        const salvo = anoHistorico[mes];
+        if ((!c || periodo < c.inicio) && !salvo) { g.append(document.createElement('span')); return; }
+        const expirou = c && periodo * 100 + diaDoMes(ano, mes, c.dia) < hoje;
+        const status = salvo === 'pago' ? 'pago' : expirou || salvo === 'atrasado' ? 'atrasado' : 'pendente';
+        const botao = document.createElement('button');
+        botao.type = 'button';
+        botao.className = 'btn-mes status-' + status;
+        botao.textContent = nome + ' · ' + status.toUpperCase();
+        botao.onclick = () => selecionarMes(mes, status === 'atrasado' ? 'pago' : status);
+        g.append(botao);
+    });
 };
 
-window.abrirPainelStatus = function(m, stAtual, nomeMes) { 
-    Swal.fire({ title: `Mês de ${nomeMes}`, html: `<p style="margin-bottom: 15px; color: #555;">Selecione o novo status abaixo:</p><div style="display: flex; flex-direction: column; gap: 10px;"><button onclick="window.salvarStatusMes(${m}, 'pago', '${stAtual}')" style="padding: 15px; background: #10b981; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 16px; cursor: pointer;">✅ Marcar como PAGO</button><button onclick="window.salvarStatusMes(${m}, 'pendente', '${stAtual}')" style="padding: 15px; background: #f59e0b; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 16px; cursor: pointer;">⏳ Marcar como PENDENTE</button><button onclick="window.salvarStatusMes(${m}, 'atrasado', '${stAtual}')" style="padding: 15px; background: #ef4444; color: white; border: none; border-radius: 6px; font-weight: bold; font-size: 16px; cursor: pointer;">❌ Marcar como ATRASADO</button></div>`, showConfirmButton: false, showCancelButton: true, cancelButtonText: 'Cancelar', cancelButtonColor: '#9ca3af' }); 
+document.getElementById('filtroAno').onchange = () => {
+    edicaoMensalidade = null;
+    document.getElementById('editarMensalidade').hidden = true;
+    document.getElementById('avisoPagamento').textContent = '';
+    window.carregarMesesHistorico();
 };
 
-window.salvarStatusMes = function(m, novoStatus, stAtual) { 
-    Swal.close(); 
-    if (novoStatus !== stAtual) { update(ref(db, `historico/${auth.currentUser.uid}/${clienteAtualHistorico}/${document.getElementById('filtroAno').value}`), { [m]: novoStatus }).then(() => { Swal.fire({ title: 'Atualizado!', icon: 'success', timer: 1500, showConfirmButton: false }); window.carregarMesesHistorico(); }); } 
+document.getElementById('confirmarStatus').onclick = async function() {
+    const alvo = edicaoMensalidade;
+    const status = document.getElementById('novoStatusMes').value;
+    const aviso = document.getElementById('avisoPagamento');
+    if (!alvo || alvo.uid !== auth.currentUser?.uid || !dadosClientes[alvo.id] || this.disabled || !['pago','pendente','atrasado'].includes(status)) return;
+    if (!conectado) { aviso.textContent = 'Sem conexão com o banco. Reconecte e tente novamente.'; return; }
+    this.disabled = true;
+    aviso.textContent = 'Aguardando confirmação do banco…';
+    try {
+        const destino = ref(db, `historico/${alvo.uid}/${alvo.id}/${alvo.ano}/${alvo.mes}`);
+        const resultado = await runTransaction(destino, atual => atual === alvo.anterior || atual === status ? status : undefined, {applyLocally:false});
+        if (alvo !== edicaoMensalidade) return;
+        if (!resultado.committed) {
+            aviso.textContent = 'Esta mensalidade mudou em outro aparelho. Selecione o mês novamente.';
+            document.getElementById('editarMensalidade').hidden = true;
+            return;
+        }
+        document.getElementById('editarMensalidade').hidden = true;
+        const restante = vencida(dadosClientes[alvo.id], dadosHistorico[alvo.id]);
+        const periodo = mesesNomes[alvo.mes - 1] + '/' + alvo.ano;
+        aviso.textContent = (status === 'pago' ? 'Pagamento confirmado de ' : 'Status salvo para ') + periodo + '. ' +
+            (restante ? 'Mensalidade em aberto com vencimento em ' + exibirData(restante) + '.' : 'Nenhuma mensalidade vencida para cobrança.');
+    } catch {
+        if (alvo === edicaoMensalidade) aviso.textContent = 'O banco não confirmou a alteração. Confira sua conexão e tente novamente.';
+    } finally {
+        if (alvo === edicaoMensalidade) this.disabled = false;
+    }
 };
 
 // =====================================================
@@ -662,11 +736,9 @@ window.filtrarLote = function(lote) {
             return;
         }
 
-        const hoje = new Date();
-        hoje.setHours(0, 0, 0, 0);
-
-        const mesAtual = hoje.getMonth() + 1;
-        const anoAtual = hoje.getFullYear();
+        const hoje = dataHoje();
+        const mesAtual = Math.floor(hoje / 100) % 100;
+        const anoAtual = Math.floor(hoje / 10000);
 
         const clientesDoLote = [];
 
@@ -687,9 +759,7 @@ window.filtrarLote = function(lote) {
 
             // Não cobrar cliente pausado
             if (cliente.pausaCobranca) {
-                const dataPausa = new Date(
-                    cliente.pausaCobranca + "T23:59:59"
-                );
+                const dataPausa = Number(String(cliente.pausaCobranca).replaceAll('-', ''));
 
                 if (dataPausa >= hoje) {
                     return;
@@ -730,7 +800,7 @@ window.filtrarLote = function(lote) {
         const nomes = clientesDoLote
             .map(id => {
                 const cliente = dadosClientes[id];
-                const dia = extrairDataVencimento(cliente).getDate();
+                const dia = diaDoMes(anoAtual, mesAtual, contrato(cliente, hoje).dia);
 
                 return `
                     <div style="
@@ -815,6 +885,15 @@ window.avancarCobrancaLote = function() {
         return;
     }
 
+    // Um pagamento, pausa ou exclusão pode ocorrer enquanto o lote está aberto.
+    while (window.indiceCobrancaLote < window.filaCobrancaLote.length) {
+        const id = window.filaCobrancaLote[window.indiceCobrancaLote];
+        const cliente = dadosClientes[id];
+        const hoje = dataHoje(), ano = Math.floor(hoje / 10000), mes = Math.floor(hoje / 100) % 100;
+        if (cliente && Number(String(cliente.pausaCobranca || '').replaceAll('-', '')) < hoje &&
+            dadosHistorico[id]?.[ano]?.[mes] !== 'pago') break;
+        window.indiceCobrancaLote++;
+    }
     // Terminou todos
     if (
         window.indiceCobrancaLote >=
@@ -829,7 +908,7 @@ window.avancarCobrancaLote = function() {
 
         Swal.fire({
             title: 'Lote finalizado!',
-            text: `${total} cobrança(s) foram processadas.`,
+            text: `${total} cliente(s) no lote conferido.`,
             icon: 'success',
             confirmButtonColor: '#10b981'
         });
@@ -897,7 +976,17 @@ window.prepararCobrancaManual = function(id) {
 window.executarCobrancaManual = function(id) {
     try {
         const d = dadosClientes[id];
-        const referencia = window.cobrancaLoteAtiva ? dataHoje() : vencida(d, dadosHistorico[id]) || dataHoje();
+        const hoje = dataHoje();
+        const referencia = window.cobrancaLoteAtiva ? hoje : vencida(d, dadosHistorico[id]) || hoje;
+        const cadastro = contrato(d, hoje);
+        if (!cadastro || cadastro.inicio > Math.floor(referencia / 100) || Number(String(d.pausaCobranca || '').replaceAll('-', '')) >= hoje) {
+            Swal.fire('Cobrança indisponível', 'Confira o primeiro vencimento e a pausa de cobrança do cliente.', 'info');
+            return;
+        }
+        if (dadosHistorico[id]?.[Math.floor(referencia / 10000)]?.[Math.floor(referencia / 100) % 100] === 'pago') {
+            Swal.fire('Mensalidade paga', 'Esta mensalidade já tem pagamento registrado.', 'info');
+            return;
+        }
         const m = Math.floor(referencia / 100) % 100;
         const a = Math.floor(referencia / 10000);  
 
@@ -939,7 +1028,7 @@ window.executarCobrancaManual = function(id) {
                 // Botão e Caixa apenas do PIX
                 htmlBotoes += `
                     <p style="font-size: 13px; font-weight: bold; margin-bottom: 5px; color: #374151; text-align: left;">Passo 2: Mandar o PIX Solto</p>
-                    <textarea id="pixTemporario" style="width: 100%; height: 40px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 11px; margin-bottom: 5px;" readonly>${payloadValido}</textarea>
+                    <textarea id="pixTemporario" style="width: 100%; height: 40px; padding: 5px; border-radius: 6px; border: 1px solid #ccc; font-size: 11px; margin-bottom: 5px;" readonly>${textoHtml(payloadValido)}</textarea>
                     <button onclick="window.copiarTextoZap('pixTemporario')" style="display:block; width: 100%; background:#10b981; color:white; padding:12px; border:none; border-radius:6px; font-weight:bold; cursor:pointer; font-size:14px; text-align:center; margin-bottom: 15px;"><i class="fas fa-copy"></i> 2️⃣ Copiar SÓ O PIX</button>
                     
                     <button onclick="window.acionarCompartilhamentoNativo()" style="display:block; width: 100%; background:#3b82f6; color:white; padding:12px; border:none; border-radius:6px; font-weight:bold; cursor:pointer; font-size:14px; text-align:center;"><i class="fas fa-share-alt"></i> Compartilhar Foto (Opcional)</button>
@@ -1042,6 +1131,7 @@ function atualizarDia() {
     const hoje = dataHoje();
     if (hoje !== ultimoDia && auth.currentUser) {
         ultimoDia = hoje;
+        window.atualizarMiniDashboard();
         window.renderizarClientes();
         if (clienteAtualHistorico && dadosClientes[clienteAtualHistorico]) window.carregarMesesHistorico();
     }

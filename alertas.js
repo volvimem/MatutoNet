@@ -36,9 +36,9 @@ export function prepararAlertas(app, auth) {
                 await atualizar(auth.currentUser);
                 await deleteToken(getMessaging(app));
             } else {
+                if (await Notification.requestPermission() !== 'granted') throw Error('Para receber alertas, permita notificações nas configurações deste site.');
                 const config = await fetch('./push-config.json', {cache:'no-store'}).then(r => r.json());
                 if (!config.vapidKey) throw Error('O agendamento ainda está em configuração. Os avisos dentro do app já estão disponíveis.');
-                if (await Notification.requestPermission() !== 'granted') throw Error('Para receber alertas, permita notificações nas configurações deste site.');
                 if (!(await isSupported())) throw Error('Este navegador não oferece notificações push.');
                 await navigator.serviceWorker.register('./sw.js');
                 const registro = await navigator.serviceWorker.ready;

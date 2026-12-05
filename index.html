@@ -164,15 +164,16 @@ style="flex: 1; background: #6b7280; color: white; padding: 12px; border: none; 
                 <span class="close" onclick="fecharModalHistorico()">&times;</span>
                 <h2 style="margin-bottom: 20px;">Histórico: <span id="nomeClienteHistorico" style="color: #3b82f6;"></span></h2>
                 <div style="margin-bottom: 20px; display: flex; gap: 10px;">
-                    <label style="font-weight: bold;">Ano:</label>
-                    <select id="filtroAno" onchange="window.carregarMesesHistorico()" style="padding: 8px; border-radius: 6px;">
-                        <option value="2026">2026</option>
-                        <option value="2027">2027</option>
-                        <option value="2028">2028</option>
-                        <option value="2029">2029</option>
-                    </select>
+                    <label for="filtroAno" style="font-weight: bold;">Ano:</label>
+                    <select id="filtroAno" style="padding: 8px; border-radius: 6px;"></select>
                 </div>
                 <div id="gridMeses" class="grid-meses"></div>
+                <div id="editarMensalidade" hidden style="margin-top:16px">
+                    <label for="novoStatusMes">Mensalidade de <strong id="competenciaPagamento"></strong></label>
+                    <select id="novoStatusMes"><option value="pago">Pago</option><option value="pendente">Pendente</option><option value="atrasado">Atrasado</option></select>
+                    <button id="confirmarStatus" type="button" style="background:#1e3a8a;color:white;border:0;border-radius:6px;padding:10px 14px;font-weight:600">Salvar alteração</button>
+                </div>
+                <p id="avisoPagamento" role="status" aria-live="polite"></p>
             </div>
         </div>
         
@@ -197,10 +198,7 @@ style="flex: 1; background: #6b7280; color: white; padding: 12px; border: none; 
                         <option value="11">Novembro</option>
                         <option value="12">Dezembro</option>
                     </select>
-                    <select id="printAno" style="padding: 10px; border-radius: 6px; border: 1px solid #ccc; font-weight: bold;">
-                        <option value="2026">2026</option>
-                        <option value="2027">2027</option>
-                    </select>
+                    <select id="printAno" style="padding: 10px; border-radius: 6px; border: 1px solid #ccc; font-weight: bold;"></select>
                 </div>
                 <div style="display: flex; gap: 10px;">
                     <button onclick="window.gerarEImprimirFaturas()" style="flex: 1; background: #3b82f6; color: white; padding: 12px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;"><i class="fas fa-print"></i> Imprimir</button>
@@ -219,7 +217,8 @@ style="flex: 1; background: #6b7280; color: white; padding: 12px; border: none; 
             document.getElementById('nav-' + idSessao).classList.add('btn-ativo'); 
             localStorage.setItem('sessaoAtiva_MatutoNet', idSessao); 
         }
-        function abrirModalCliente() { 
+        function abrirModalCliente() {
+            window.restaurarNovoCadastro(); 
             document.getElementById('modalCliente').style.display = 'block'; 
             document.getElementById('tituloModalCliente').innerText = "Cadastrar Cliente"; 
             window.clienteIdEditando = null; 
@@ -257,11 +256,9 @@ style="flex: 1; background: #6b7280; color: white; padding: 12px; border: none; 
         window.addEventListener('load', () => { 
             const abaSalva = localStorage.getItem('sessaoAtiva_MatutoNet') || 'clientes'; 
             mostrarSessao(abaSalva); 
-            const modalSalvo = localStorage.getItem('modalAberto_MatutoNet'); 
-            if (modalSalvo === 'cliente') document.getElementById('modalCliente').style.display = 'block'; 
-            if (modalSalvo === 'config') document.getElementById('modalConfig').style.display = 'block'; 
+
         });
     </script>
-    <script type="module" src="app.js?v=novo"></script>
+    <script type="module" src="app.js?v=pagamentos-2"></script>
 </body>
 </html>
