@@ -1,3 +1,5 @@
+import { contrato, dataHoje, diaDoMes, exibirData, vencida } from './functions/cobrancas.mjs';
+import { prepararAlertas } from './alertas.js';
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
 import { getDatabase, ref, push, onValue, off, remove, update, set } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-database.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
@@ -27,49 +29,22 @@ let whatsappDonoGlobal = "";
 let mostrandoAtrasados = localStorage.getItem('filtroAtrasado_MatutoNet') === 'true';
 const mesesNomes = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
 
-function extrairDataVencimento(cliente) {
-    if (!cliente) return new Date();
-    let v = String(cliente.vencimento || 1);
-    if (v.includes('-')) {
-        return new Date(v + "T00:00:00");
-    } else {
-        let dia = parseInt(v) || 1;
-        let mes = cliente.mesCadastro || 1;
-        let ano = cliente.anoCadastro || new Date().getFullYear();
-        return new Date(ano, mes - 1, dia);
-    }
+function textoHtml(valor) {
+    const elemento = document.createElement('span');
+    elemento.textContent = valor ?? '';
+    return elemento.innerHTML;
 }
 
-// === MOTOR INTELIGENTE ===
-window.sincronizarStatusAutomatico = function() {
-    if (!auth.currentUser || !dadosClientes || !dadosHistorico) return;
-    const hoje = new Date();
-    hoje.setHours(0, 0, 0, 0);
+const pushDoAparelho = prepararAlertas(app, auth);
+let clientesProntos = false;
+let historicoPronto = false;
 
-    Object.keys(dadosClientes).forEach(id => {
-        const d = dadosClientes[id];
-        let dataPrimeiroVenc = extrairDataVencimento(d);
-        dataPrimeiroVenc.setHours(0, 0, 0, 0);
-        
-        if (hoje < dataPrimeiroVenc) return; 
-
-        let vDia = dataPrimeiroVenc.getDate();
-        let dataVenc = new Date(hoje.getFullYear(), hoje.getMonth(), vDia);
-        
-        if (hoje.getDate() > 20 && vDia < 15) { 
-            dataVenc.setMonth(dataVenc.getMonth() + 1); 
-        } 
-        dataVenc.setHours(0, 0, 0, 0);
-
-        let mesAlvo = dataVenc.getMonth() + 1;
-        let anoAlvo = dataVenc.getFullYear();
-        let stBd = dadosHistorico[id]?.[anoAlvo]?.[mesAlvo] || 'pendente';
-
-        if (hoje > dataVenc && stBd === 'pendente') {
-            update(ref(db, `historico/${auth.currentUser.uid}/${id}/${anoAlvo}`), { [mesAlvo]: 'atrasado' }).catch(err => console.log("Erro ao atrasar:", err));
-        }
-    });
-};
+function extrairDataVencimento(cliente) {
+    const c = contrato(cliente, dataHoje());
+    if (!c) return new Date(NaN);
+    const ano = Math.floor(c.inicio / 100), mes = c.inicio % 100;
+    return new Date(ano, mes - 1, diaDoMes(ano, mes, c.dia));
+}
 
 const campoTel = document.getElementById('telCliente');
 if(campoTel) { 
@@ -114,6 +89,8 @@ window.limparRascunhoFormulario = function() {
 };
 
 onAuthStateChanged(auth, (user) => { 
+    trancarPortasDoBanco();
+    pushDoAparelho.atualizar(user);
     if (user) { 
         document.getElementById('telaLogin').style.display = 'none'; 
         document.getElementById('sistemaApp').style.display = 'block'; 
@@ -154,12 +131,14 @@ function iniciarBancoDeDados(uid) {
         refHistorico = ref(db, `historico/${uid}`); 
         refConfig = ref(db, `config/${uid}`);
         
-        onValue(refClientes, snap => { dadosClientes = snap.val() || {}; window.renderizarClientes(); window.atualizarMiniDashboard(); });
+        onValue(refClientes, snap => { if (auth.currentUser?.uid !== uid) return; clientesProntos = true; dadosClientes = snap.val() || {}; window.renderizarClientes(); window.atualizarMiniDashboard(); });
         onValue(refHistorico, snap => { 
+            if (auth.currentUser?.uid !== uid) return;
+            historicoPronto = true;
             dadosHistorico = snap.val() || {}; 
             window.renderizarClientes(); 
             window.atualizarMiniDashboard(); 
-            window.sincronizarStatusAutomatico(); 
+ 
         });
         
         onValue(refConfig, snap => { 
@@ -187,6 +166,10 @@ function iniciarBancoDeDados(uid) {
 }
 
 function trancarPortasDoBanco() { 
+    clientesProntos = historicoPronto = false;
+    document.getElementById('resumoVencimentos').textContent = 'Consultando vencimentos…';
+    document.getElementById('abrirVencidos').hidden = true;
+    document.getElementById('listaClientes').replaceChildren();
     dadosClientes = {}; 
     dadosHistorico = {}; 
     if(refClientes) off(refClientes); 
@@ -343,44 +326,25 @@ window.renderizarClientes = function() {
             } 
         } 
         
-        if(!dadosClientes) return;
+        if (!clientesProntos || !historicoPronto) return;
+        const data = dataHoje();
+        const dividas = new Map();
+        for (const [id, cliente] of Object.entries(dadosClientes)) {
+            const primeira = vencida(cliente, dadosHistorico[id], data);
+            if (primeira) dividas.set(id, primeira);
+        }
+        const total = dividas.size;
+        document.getElementById('resumoVencimentos').textContent = total === 0
+            ? 'Nenhum cliente com mensalidade vencida.'
+            : total === 1 ? '1 cliente com mensalidade vencida.' : total + ' clientes com mensalidades vencidas.';
+        document.getElementById('abrirVencidos').hidden = !total;
 
         Object.keys(dadosClientes).forEach(id => { 
             const d = dadosClientes[id]; 
             if(!d) return;
 
-            let atrasado = false; 
-            let dataPrimeiroVenc = extrairDataVencimento(d);
-            dataPrimeiroVenc.setHours(0, 0, 0, 0);
-            let vDia = dataPrimeiroVenc.getDate();
-            
-            if (dadosHistorico[id] && typeof dadosHistorico[id] === 'object') {
-                Object.keys(dadosHistorico[id]).forEach(ano => {
-                    if(dadosHistorico[id][ano]) {
-                        Object.keys(dadosHistorico[id][ano]).forEach(mes => {
-                            if (dadosHistorico[id][ano][mes] === 'atrasado') { atrasado = true; }
-                        }); 
-                    }
-                }); 
-            }
-
-            if(!atrasado && hoje >= dataPrimeiroVenc) {
-                let mesAtual = hoje.getMonth() + 1;
-                let anoAtual = hoje.getFullYear();
-                let dataVencMesAtual = new Date(anoAtual, mesAtual - 1, vDia);
-
-                if (hoje.getDate() > 20 && vDia < 15) {
-                    dataVencMesAtual.setMonth(dataVencMesAtual.getMonth() + 1);
-                    mesAtual = dataVencMesAtual.getMonth() + 1;
-                    anoAtual = dataVencMesAtual.getFullYear();
-                }
-                dataVencMesAtual.setHours(0,0,0,0);
-
-                let statusAtual = dadosHistorico[id]?.[anoAtual]?.[mesAtual] || 'pendente';
-                if (hoje > dataVencMesAtual && statusAtual === 'pendente') {
-                    atrasado = true;
-                }
-            }
+            const atrasado = dividas.get(id);
+            const vDia = contrato(d, data)?.dia || 'a confirmar';
 
             let emPausa = false;
             let dataPausaFormatada = "";
@@ -402,17 +366,17 @@ window.renderizarClientes = function() {
             if (emPausa) {
                 bdg = `<span style="background:#8b5cf6; color:white; padding:4px 8px; border-radius:12px; font-size:11px; font-weight:bold;">⏸️ PAUSA: ${dataPausaFormatada}</span>`;
             } else {
-                bdg = atrasado ? '<span style="background:#ef4444; color:white; padding:4px 8px; border-radius:12px; font-size:11px; font-weight:bold;">⚠️ ATRASADO</span>' : '<span style="color: #10b981; font-weight: bold; font-size: 13px;">✅ EM DIA</span>';
+                bdg = vDia === 'a confirmar' ? '<span>Conferir vencimento</span>' : atrasado ? '<span style="background:#ef4444; color:white; padding:4px 8px; border-radius:12px; font-size:11px; font-weight:bold;">⚠️ ATRASADO</span>' : '<span style="color: #10b981; font-weight: bold; font-size: 13px;">✅ EM DIA</span>';
             }
 
-            let nExibicao = d.nome || "Cliente sem Nome";
+            const nExibicao = textoHtml(d.nome || "Cliente sem Nome");
 
             lista.innerHTML += ` 
                 <div class="card-cliente" style="background:white; padding:20px; border-radius:10px; box-shadow:0 4px 8px rgba(0,0,0,0.08); border-left:6px solid ${emPausa ? '#8b5cf6' : (atrasado ? '#ef4444' : '#3b82f6')}; margin-bottom:15px;"> 
                     <div style="display:flex; justify-content:space-between; align-items:center;">
                         <div>
                             <h3 style="margin:0; font-size:16px; color:#1e3a8a;">${nExibicao}</h3>
-                            <p style="margin: 5px 0 0 0; font-size: 13px; color: #6b7280; font-weight: 500;">📅 Vencimento: <strong style="color: #374151;">Dia ${vDia}</strong></p>
+                            <p style="margin: 5px 0 0 0; font-size: 13px; color: #6b7280; font-weight: 500;">📅 Vencimento: <strong style="color: #374151;">${atrasado ? exibirData(atrasado) : 'Dia ' + vDia}</strong></p>
                         </div>
                         <div>${bdg}</div>
                     </div> 
@@ -423,7 +387,7 @@ window.renderizarClientes = function() {
                     </div> 
                     <div id="detalhes-${id}" style="display:none; background:#f8fafc; padding:15px; margin-top:15px; border-radius:8px; border:1px solid #e2e8f0; font-size:14px;"> 
                         <p><strong>Plano:</strong> R$ ${parseFloat(d.plano || 0).toFixed(2)}</p> 
-                        <p><strong>Endereço:</strong> ${d.bairro || ""}, ${d.cidade || ""}</p> 
+                        <p><strong>Endereço:</strong> ${textoHtml(d.bairro || "")}, ${textoHtml(d.cidade || "")}</p> 
                         <div style="display:flex; gap:10px; margin-top: 15px;"> 
                             <button onclick="window.abrirModalHistorico('${id}')" style="flex: 1; background: #1e3a8a; color: white; border: none; padding: 10px; border-radius: 6px; cursor: pointer; font-weight: bold;"><i class="fas fa-calendar-alt"></i> Controle</button> 
                             <button onclick="window.abrirModalImpressao('${id}')" style="flex: 1; background: #8b5cf6; color: white; border: none; padding: 10px; border-radius: 6px; cursor: pointer; font-weight: bold;"><i class="fas fa-print"></i> Carnê / Foto</button> 
@@ -488,8 +452,7 @@ window.abrirModalImpressao = function(id) {
 };
 
 function criarHTMLFatura(d, m, a) { 
-    const dataPrimeiroVenc = extrairDataVencimento(d);
-    const diaFatura = dataPrimeiroVenc.getDate();
+    const diaFatura = diaDoMes(a, m, contrato(d, dataHoje())?.dia);
     const dataVenc = `${String(diaFatura).padStart(2, '0')}/${String(m).padStart(2, '0')}/${a}`; 
     const payloadValido = gerarPayloadPix(chavePixGlobal, d.plano); 
     const urlQRCode = `https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(payloadValido)}`; 
@@ -515,9 +478,9 @@ function criarHTMLFatura(d, m, a) {
         <div style="display: flex; justify-content: space-between; gap: 15px; margin-bottom: 12px;">
             <div style="flex: 1; background: #f9fafb; padding: 10px; border-radius: 8px; border: 1px solid #f3f4f6;">
                 <p style="margin: 0 0 4px 0; font-size: 10px; color: #6b7280; font-weight: bold; text-transform: uppercase;">Dados do Cliente (Sacado)</p>
-                <p style="margin: 0; font-size: 12px; color: #111827; font-weight: bold;">${d.nome.toUpperCase()}</p>
-                <p style="margin: 2px 0 0 0; font-size: 11px; color: #4b5563;">CPF: ${d.cpf}</p>
-                <p style="margin: 2px 0 0 0; font-size: 11px; color: #4b5563;">${d.bairro}, ${d.cidade}</p>
+                <p style="margin: 0; font-size: 12px; color: #111827; font-weight: bold;">${textoHtml(d.nome.toUpperCase())}</p>
+                <p style="margin: 2px 0 0 0; font-size: 11px; color: #4b5563;">CPF: ${textoHtml(d.cpf)}</p>
+                <p style="margin: 2px 0 0 0; font-size: 11px; color: #4b5563;">${textoHtml(d.bairro)}, ${textoHtml(d.cidade)}</p>
             </div>
             <div style="width: 130px; display: flex; flex-direction: column; gap: 8px;">
                 <div style="background: #fef2f2; padding: 8px; border-radius: 8px; border: 1px solid #fee2e2; text-align: center;">
@@ -536,10 +499,10 @@ function criarHTMLFatura(d, m, a) {
                 <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
                     <span style="background: #10b981; color: white; font-size: 10px; font-weight: bold; padding: 3px 8px; border-radius: 4px;">PAGAMENTO VIA PIX</span>
                 </div>
-                <p style="font-size: 11px; margin: 0 0 2px 0; color: #166534;"><strong>Titular:</strong> ${titularSeguro}</p>
-                <p style="font-size: 11px; margin: 0 0 4px 0; color: #166534;"><strong>Chave PIX:</strong> ${chavePixGlobal || "Não configurada"}</p>
+                <p style="font-size: 11px; margin: 0 0 2px 0; color: #166534;"><strong>Titular:</strong> ${textoHtml(titularSeguro)}</p>
+                <p style="font-size: 11px; margin: 0 0 4px 0; color: #166534;"><strong>Chave PIX:</strong> ${textoHtml(chavePixGlobal || "Não configurada")}</p>
                 <div style="background: white; border: 1px solid #bbf7d0; padding: 4px; border-radius: 4px; margin-top: 4px; font-size: 9px; color: #15803d; word-break: break-all; max-height: 28px; overflow: hidden; font-family: monospace;">
-                    ${payloadValido}
+                    ${textoHtml(payloadValido)}
                 </div>
             </div>
             <div style="background: white; padding: 4px; border-radius: 8px; border: 1px solid #10b981; box-shadow: 0 2px 4px rgba(16, 185, 129, 0.2);">
@@ -637,16 +600,16 @@ window.carregarMesesHistorico = function() {
     dataPrimeiroVenc.setHours(0, 0, 0, 0);
     const mesCad = dataPrimeiroVenc.getMonth() + 1; 
     const anoCad = dataPrimeiroVenc.getFullYear(); 
-    const vDia = dataPrimeiroVenc.getDate(); 
+    const vDia = contrato(cliente, dataHoje())?.dia; 
     const hoje = new Date(); 
     hoje.setHours(0, 0, 0, 0);
     
     mesesNomes.forEach((nM, i) => { 
         const n = i + 1; 
         if (anoFiltro < anoCad || (anoFiltro === anoCad && n < mesCad)) { g.innerHTML += `<div style="visibility: hidden;"></div>`; return; } 
-        let st = dH[n] || 'pendente'; 
+        let st = ['pago', 'atrasado'].includes(dH[n]) ? dH[n] : 'pendente'; 
         
-        let dataVencMesHistorico = new Date(anoFiltro, n - 1, vDia);
+        let dataVencMesHistorico = new Date(anoFiltro, n - 1, diaDoMes(anoFiltro, n, vDia));
         dataVencMesHistorico.setHours(0, 0, 0, 0);
 
         if (st !== 'pago' && hoje > dataVencMesHistorico && hoje >= dataPrimeiroVenc) { 
@@ -690,7 +653,7 @@ window.filtrarLote = function(lote) {
             fim = 20;
         } else if (lote === 30) {
             inicio = 21;
-            fim = 30;
+            fim = 31;
         } else {
             return;
         }
@@ -719,7 +682,8 @@ window.filtrarLote = function(lote) {
 
             // Pega o dia de vencimento
             const dataVencimento = extrairDataVencimento(cliente);
-            const diaVencimento = dataVencimento.getDate();
+            if (!Number.isFinite(+dataVencimento) || dataVencimento > new Date(anoAtual, mesAtual, 0)) return;
+            const diaVencimento = diaDoMes(anoAtual, mesAtual, contrato(cliente, dataHoje()).dia);
 
             // Verifica se está dentro do grupo
             if (diaVencimento < inicio || diaVencimento > fim) {
@@ -781,7 +745,7 @@ window.filtrarLote = function(lote) {
                         border-radius:6px;
                         text-align:left;
                     ">
-                        <b>${cliente.nome}</b>
+                        <b>${textoHtml(cliente.nome)}</b>
                         <br>
                         <small>
                             Vencimento dia ${dia} -
@@ -918,7 +882,7 @@ window.prepararCobrancaManual = function(id) {
 
         Swal.fire({
             title: 'Gerar Cobrança?',
-            html: `Deseja gerar e enviar a fatura para <b>${d.nome}</b> agora?`,
+            html: `Deseja gerar e enviar a fatura para <b>${textoHtml(d.nome)}</b> agora?`,
             icon: 'question',
             showCancelButton: true,
             confirmButtonColor: '#10b981', 
@@ -938,9 +902,9 @@ window.prepararCobrancaManual = function(id) {
 window.executarCobrancaManual = function(id) {
     try {
         const d = dadosClientes[id];
-        const hoje = new Date();
-        const m = hoje.getMonth() + 1; 
-        const a = hoje.getFullYear();  
+        const referencia = window.cobrancaLoteAtiva ? dataHoje() : vencida(d, dadosHistorico[id]) || dataHoje();
+        const m = Math.floor(referencia / 100) % 100;
+        const a = Math.floor(referencia / 10000);  
 
         const molde = document.createElement('div');
         molde.style.position = 'absolute';
@@ -1067,3 +1031,25 @@ window.acionarCompartilhamentoNativo = async function() {
         console.log("Compartilhamento fechado pelo usuário.");
     }
 };
+
+function abrirVencidos() {
+    mostrandoAtrasados = true;
+    localStorage.setItem('filtroAtrasado_MatutoNet', 'true');
+    document.getElementById('buscaCliente').value = '';
+    window.mostrarSessao('clientes');
+    window.renderizarClientes();
+}
+document.getElementById('abrirVencidos').onclick = abrirVencidos;
+if (location.hash === '#vencidos') window.addEventListener('load', abrirVencidos);
+window.addEventListener('hashchange', () => { if (location.hash === '#vencidos') abrirVencidos(); });
+let ultimoDia = dataHoje();
+function atualizarDia() {
+    const hoje = dataHoje();
+    if (hoje !== ultimoDia && auth.currentUser) {
+        ultimoDia = hoje;
+        window.renderizarClientes();
+        if (clienteAtualHistorico && dadosClientes[clienteAtualHistorico]) window.carregarMesesHistorico();
+    }
+}
+setInterval(atualizarDia, 60000);
+document.addEventListener('visibilitychange', atualizarDia);
